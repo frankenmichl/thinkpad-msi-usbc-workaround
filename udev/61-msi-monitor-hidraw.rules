@@ -1,0 +1,3 @@
+# MSI MPG 321URX QD-OLED: give the logged-in user access to the monitor's HID interface,
+# so "msi-pd status|on|off|cycle" works without sudo.
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1462", ATTRS{idProduct}=="3fa4", TAG+="uaccess"

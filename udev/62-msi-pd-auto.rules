@@ -1,0 +1,3 @@
+# MSI MPG 321URX QD-OLED: on plug-in, start msi-pd-auto.service, which cycles "USB-PD Charge"
+# if the USB-C attach failed (USB 2.0 only, no PD contract, no DisplayPort Alt Mode).
+ACTION=="add", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1462", ATTRS{idProduct}=="3fa4", TAG+="systemd", ENV{SYSTEMD_WANTS}+="msi-pd-auto.service"

@@ -1,0 +1,6 @@
+[Unit]
+Description=MSI monitor: cycle USB-PD charge if the USB-C attach failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/bin/msi-pd auto

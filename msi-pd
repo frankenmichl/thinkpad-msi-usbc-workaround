@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Control "USB-PD Charge" of an MSI MPG 321URX QD-OLED via its USB HID interface.
+
+Usage: msi-pd status|on|off|cycle|auto
+
+  status  show PD charge state and current refresh rate (0 = no video signal)
+  on/off  switch "USB-PD Charge"
+  cycle   PD charge off, then on again (forces the monitor to re-attach on USB-C)
+  auto    run by udev/systemd on plug-in: cycle only if no DisplayPort Alt Mode came up
+
+Registers (MSI monitor HID protocol, see docs/protocol.md):
+  008A0  Type-C PD Charge (000 off / 001 on)
+  00170  current refresh rate (000 = no video signal)
+"""
+import glob
+import os
+import select
+import sys
+import time
+
+VID_PID = "0003:00001462:00003FA4"  # MSI MPG 321URX QD-OLED
+REG_PD, REG_SIGNAL = "008A0", "00170"
+STAMP = "/run/msi-pd.last"
+SETTLE_S = 5      # time a normal USB-C attach gets before we intervene
+COOLDOWN_S = 60   # never auto-cycle more often than this
+
+
+def find_dev():
+    for ue in glob.glob("/sys/class/hidraw/hidraw*/device/uevent"):
+        with open(ue) as f:
+            if VID_PID in f.read():
+                return "/dev/" + ue.split("/")[4]
+    return None
+
+
+def xfer(cmd, timeout=1.0):
+    """Send one command (report ID 1 = the protocol's leading \\x01) and return the reply."""
+    dev = find_dev()
+    if not dev:
+        raise OSError("MSI monitor HID device not found")
+    fd = os.open(dev, os.O_RDWR)
+    try:
+        while select.select([fd], [], [], 0.01)[0]:  # drop stale replies
+            os.read(fd, 64)
+        os.write(fd, (b"\x01" + cmd.encode() + b"\r").ljust(64, b"\x00"))
+        if not select.select([fd], [], [], timeout)[0]:
+            return None
+        return os.read(fd, 64)[1:].split(b"\x00")[0].decode(errors="replace").strip()
+    finally:
+        os.close(fd)
+
+
+def read(reg):
+    rep = xfer("58" + reg)
+    if not rep or not rep.startswith("5b" + reg):
+        raise OSError(f"unexpected reply for {reg}: {rep!r}")
+    return rep[2 + len(reg):]
+
+
+def write(reg, val):
+    rep = xfer("5b" + reg + val)
+    if rep != "5600+":
+        raise OSError(f"write {reg}={val} not acknowledged: {rep!r}")
+
+
+def wait_for_device(seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            read(REG_PD)
+            return True
+        except OSError:
+            time.sleep(0.5)
+    return False
+
+
+def dp_altmode_active():
+    """True if any USB-C partner has an active DisplayPort Alt Mode (SVID ff01)."""
+    for svid in glob.glob("/sys/class/typec/port*-partner/port*-partner.*/svid"):
+        d = os.path.dirname(svid)
+        try:
+            with open(svid) as f, open(os.path.join(d, "active")) as a:
+                if f.read().strip().lower() == "ff01" and a.read().strip() == "yes":
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def cycle():
+    write(REG_PD, "000")
+    print("pd_charge=off", flush=True)
+    time.sleep(2)
+    if not wait_for_device(30):
+        sys.exit("monitor USB did not come back within 30 s; switch PD Charge on in the OSD")
+    write(REG_PD, "001")
+    print("pd_charge=on")
+
+
+def auto():
+    if os.path.exists(STAMP) and time.time() - os.path.getmtime(STAMP) < COOLDOWN_S:
+        print(f"auto: cycled less than {COOLDOWN_S} s ago, skipping")
+        return
+    time.sleep(SETTLE_S)
+    if dp_altmode_active():
+        print("auto: DisplayPort Alt Mode active, nothing to do")
+        return
+    if not wait_for_device(5):
+        print("auto: monitor not reachable, skipping")
+        return
+    open(STAMP, "w").close()
+    print("auto: no DisplayPort Alt Mode -> cycling PD charge", flush=True)
+    cycle()
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if action == "status":
+        print(f"pd_charge={'on' if read(REG_PD) == '001' else 'off'} "
+              f"signal_hz={int(read(REG_SIGNAL))} dp_altmode={'yes' if dp_altmode_active() else 'no'}")
+    elif action in ("on", "off"):
+        write(REG_PD, "001" if action == "on" else "000")
+        print(f"pd_charge={action}")
+    elif action == "cycle":
+        cycle()
+    elif action == "auto":
+        auto()
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OSError as e:
+        sys.exit(f"msi-pd: {e}")
